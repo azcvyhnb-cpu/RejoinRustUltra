@@ -605,6 +605,36 @@ impl Engine {
 
     // ----------------------------------------------------------------- Core Check State Machine
 
+    /// Double-check with `pidof` before ever declaring an app `"dead"` (guards against ps/proc hiccups).
+    /// Returns `None` if `pidof` confirms the app IS still running!
+    fn confirm_dead(
+        &self,
+        inst_h: &Arc<InstHandle>,
+        pkg: &str,
+        now: f64,
+        proc_wait: f64,
+        wait_msg: &str,
+    ) -> Option<(String, String)> {
+        let left = {
+            let mut g = inst_h.st.lock().unwrap();
+            if g.proc_miss_at <= 0.0 {
+                g.proc_miss_at = now;
+            }
+            proc_wait - (now - g.proc_miss_at)
+        };
+        if left > 0.0 {
+            return Some((
+                "procwait".into(),
+                format!("{} {}s", wait_msg, left.ceil() as u64),
+            ));
+        }
+        if pidof_alive(pkg) {
+            inst_h.st.lock().unwrap().proc_miss_at = 0.0;
+            return None;
+        }
+        Some(("dead".into(), reason_label("dead").into()))
+    }
+
     pub fn check(&self, inst_h: &Arc<InstHandle>) -> (String, String) {
         let now = now_f64();
         let (err_confirm, proc_wait, fg_check) = {
@@ -651,11 +681,11 @@ impl Engine {
             inst_h.st.lock().unwrap().err_since = 0.0;
         }
 
-        // 1B: Explicit OnTeleport grace (only fails if process actually died!)
+        // 1B: Explicit OnTeleport grace (only fails if process is confirmed dead by both snapshot + pidof!)
         if in_tp {
             let alive = if is_root() { proc_alive(&pkg) } else { true };
-            let mut g = inst_h.st.lock().unwrap();
             if alive {
+                let mut g = inst_h.st.lock().unwrap();
                 g.proc_miss_at = 0.0;
                 g.out_since = 0.0;
                 g.out_hits = 0;
@@ -664,14 +694,13 @@ impl Engine {
                     format!("กำลังเปลี่ยนแมพ/โหลดด่าน (รอสูงสุด {}s){}", tp_left, who),
                 );
             }
-            if g.proc_miss_at <= 0.0 {
-                g.proc_miss_at = now;
+            if let Some(dead_or_wait) = self.confirm_dead(inst_h, &pkg, now, proc_wait, "ไม่พบโปรเซส รอเช็กซ้ำอีก") {
+                return dead_or_wait;
             }
-            let left = proc_wait - (now - g.proc_miss_at);
-            if left > 0.0 {
-                return ("procwait".into(), format!("ไม่พบโปรเซส รอเช็กซ้ำอีก {}s", left.ceil() as u64));
-            }
-            return ("dead".into(), reason_label("dead").into());
+            return (
+                "tpwait".into(),
+                format!("กำลังเปลี่ยนแมพ/โหลดด่าน (รอสูงสุด {}s){}", tp_left, who),
+            );
         }
 
         let mut result: Option<(String, String)> = None;
@@ -695,15 +724,11 @@ impl Engine {
                 let det = hs.as_ref().map(|(_, d)| d.clone()).unwrap_or_else(|| format!("heartbeat ปกติ{}", who));
                 result = Some(("ok".into(), det));
             } else if is_root() {
-                let mut g = inst_h.st.lock().unwrap();
-                if g.proc_miss_at <= 0.0 {
-                    g.proc_miss_at = now;
+                if let Some(dead_or_wait) = self.confirm_dead(inst_h, &pkg, now, proc_wait, "ไม่พบโปรเซส รอเช็กซ้ำอีก") {
+                    return dead_or_wait;
                 }
-                let left = proc_wait - (now - g.proc_miss_at);
-                if left > 0.0 {
-                    return ("procwait".into(), format!("ไม่พบโปรเซส รอเช็กซ้ำอีก {}s", left.ceil() as u64));
-                }
-                return ("dead".into(), reason_label("dead").into());
+                let det = hs.as_ref().map(|(_, d)| d.clone()).unwrap_or_else(|| format!("heartbeat ปกติ{}", who));
+                result = Some(("ok".into(), det));
             }
         }
 
@@ -720,15 +745,9 @@ impl Engine {
                 Some(false) => {
                     let alive = if is_root() { proc_alive(&pkg) } else { true };
                     if is_root() && !alive {
-                        let mut g = inst_h.st.lock().unwrap();
-                        if g.proc_miss_at <= 0.0 {
-                            g.proc_miss_at = now;
+                        if let Some(dead_or_wait) = self.confirm_dead(inst_h, &pkg, now, proc_wait, "ไม่พบโปรเซส รอเช็ก API/heartbeat อีก") {
+                            return dead_or_wait;
                         }
-                        let left = proc_wait - (now - g.proc_miss_at);
-                        if left > 0.0 {
-                            return ("procwait".into(), format!("ไม่พบโปรเซส รอเช็ก API/heartbeat อีก {}s", left.ceil() as u64));
-                        }
-                        return ("dead".into(), reason_label("dead").into());
                     }
                     let (left, hits) = {
                         let mut g = inst_h.st.lock().unwrap();
@@ -765,28 +784,16 @@ impl Engine {
             }
         }
 
-        // Step 3: Process check (zero-fork /proc + pidof double-check)
+        // Step 3: Process check (zero-fork /proc when euid==0, else `su -c ps` + pidof double-check)
         if result.is_none() {
             if proc_alive(&pkg) {
                 inst_h.st.lock().unwrap().proc_miss_at = 0.0;
                 result = Some(("ok".into(), "แอปทำงานอยู่ (ไม่มีข้อมูลสถานะเกม)".into()));
             } else if is_root() {
-                let left = {
-                    let mut g = inst_h.st.lock().unwrap();
-                    if g.proc_miss_at <= 0.0 {
-                        g.proc_miss_at = now;
-                    }
-                    proc_wait - (now - g.proc_miss_at)
-                };
-                if left > 0.0 {
-                    return ("procwait".into(), format!("ไม่พบโปรเซส รอเช็ก API/heartbeat อีก {}s", left.ceil() as u64));
+                if let Some(dead_or_wait) = self.confirm_dead(inst_h, &pkg, now, proc_wait, "ไม่พบโปรเซส รอเช็ก API/heartbeat อีก") {
+                    return dead_or_wait;
                 }
-                if pidof_alive(&pkg) {
-                    inst_h.st.lock().unwrap().proc_miss_at = 0.0;
-                    result = Some(("ok".into(), "แอปทำงานอยู่ (pidof ยืนยัน)".into()));
-                } else {
-                    return ("dead".into(), reason_label("dead").into());
-                }
+                result = Some(("ok".into(), "แอปทำงานอยู่ (pidof ยืนยัน)".into()));
             } else {
                 return ("unknown".into(), "ไม่ทราบสถานะ (ไม่รูท/ไม่มีคุกกี้)".into());
             }
@@ -988,6 +995,15 @@ impl Engine {
         };
 
         if !ok {
+            if msg.starts_with("MISSING_PKG:") {
+                let mut g = inst_h.st.lock().unwrap();
+                g.paused = true;
+                g.state = "paused".into();
+                g.detail = "ไม่พบแอปนี้ในเครื่อง (หยุดอัตโนมัติ — ไปเมนู 4 สแกนใหม่)".into();
+                drop(g);
+                self.event(&format!("{}: {} — หยุดดูแลตัวนี้ชั่วคราว", label, msg), "\x1b[1;31m");
+                return true;
+            }
             self.event(&format!("{}: เปิดเกมไม่สำเร็จ: {}", label, msg), "\x1b[31m");
             return true;
         }
@@ -2483,6 +2499,10 @@ mod tests {
         assert_eq!(
             parse_link("https://www.roblox.com/games/998877/Test?privateServerLinkCode=abc-123"),
             Some(("roblox://placeID=998877&linkCode=abc-123".into(), "998877".into()))
+        );
+        assert_eq!(
+            parse_link("https://www.roblox.com/share?code=99aabbcc&type=Server"),
+            Some(("roblox://navigation/share_links?code=99aabbcc&type=Server".into(), String::new()))
         );
         assert!(parse_link("not a link").is_none());
     }

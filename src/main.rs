@@ -10,7 +10,7 @@ use crate::config::{log_info, paths, prune_old_logs, ConfigData, VERSION};
 use crate::heartbeat::{install_autoexec, render_lua};
 use crate::menu::{menu_doctor, menu_start, print_help, refresh_packages, report_autoexec, run_menu, run_watchdog};
 use crate::notify::Hook;
-use crate::sys_android::{apply_perf, detect_root, is_root, link_for, parse_link};
+use crate::sys_android::{apply_perf, detect_root, is_root, kill_other_rejoiners, link_for, parse_link};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,6 +19,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut auto_start = std::env::var("GARNT_AUTOSTART").ok().as_deref() == Some("1");
     let mut force_lite = false;
+    let mut kill_old = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -58,12 +59,21 @@ fn main() {
             "--lite" | "lite" => {
                 force_lite = true;
             }
+            "--kill-old" => {
+                kill_old = true;
+            }
             _ => {}
         }
         i += 1;
     }
 
     detect_root();
+    if kill_old {
+        let n = kill_other_rejoiners();
+        if n > 0 {
+            println!("\x1b[32mปิดตัวรีจอยเก่าแล้ว {} โปรเซส\x1b[0m", n);
+        }
+    }
     let mut cfg = ConfigData::load();
     prune_old_logs(7);
     apply_perf(&cfg);

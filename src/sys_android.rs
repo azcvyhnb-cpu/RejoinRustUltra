@@ -186,7 +186,11 @@ pub fn stop_cmd(pkg: &str, why: &str) -> Option<String> {
 }
 
 /// Zero-fork process scan directly from `/proc/<pid>/cmdline`.
+/// ONLY safe when running with actual euid == 0 (otherwise Android hidepid=2 hides Roblox apps!).
 pub fn scan_proc_direct() -> Option<HashSet<String>> {
+    if unsafe { libc::geteuid() } != 0 {
+        return None;
+    }
     let rd = fs::read_dir("/proc").ok()?;
     let mut procs = HashSet::with_capacity(256);
     for entry in rd.flatten() {
@@ -209,7 +213,8 @@ pub fn scan_proc_direct() -> Option<HashSet<String>> {
             }
         }
     }
-    if procs.len() > 5 {
+    // A real Android system has 80-300+ processes; < 25 means restricted /proc view -> fall back to `su -c ps`
+    if procs.len() > 25 {
         Some(procs)
     } else {
         None
@@ -265,8 +270,53 @@ fn shell_snapshot(with_fg: bool) -> (HashSet<String>, String, bool) {
         .filter(|l| !l.is_empty() && *l != "NAME")
         .map(String::from)
         .collect();
-    let ok = procs.len() > 5;
+    let ok = procs.len() > 25;
     (procs, fg, ok)
+}
+
+pub fn pkg_installed(pkg: &str) -> bool {
+    let (rc, out) = sh(&format!("pm path {}", sh_quote(pkg)), is_root(), 12);
+    rc == 0 && out.contains("package:")
+}
+
+/// Detect any OTHER running `rejoin.py` or `garnt-rejoin` process so two rejoiners never fight each other!
+pub fn find_other_rejoiners() -> Vec<(u32, String)> {
+    let my_pid = std::process::id();
+    let ppid = unsafe { libc::getppid() as u32 };
+    let (_, out) = sh("ps -A -o PID,ARGS 2>/dev/null || ps -ef 2>/dev/null", is_root(), 15);
+    let mut found = Vec::new();
+    for line in out.lines() {
+        let t = line.trim();
+        let lo = t.to_ascii_lowercase();
+        if !(lo.contains("rejoin.py") || lo.contains("garnt-rejoin")) {
+            continue;
+        }
+        if lo.contains("grep ") || lo.contains("ps -a") {
+            continue;
+        }
+        let mut parts = t.split_whitespace();
+        let first = parts.next().unwrap_or("");
+        let pid_opt = first
+            .parse::<u32>()
+            .ok()
+            .or_else(|| parts.next().and_then(|s| s.parse::<u32>().ok()));
+        if let Some(pid) = pid_opt {
+            if pid != my_pid && pid != ppid && pid > 1 {
+                found.push((pid, t.chars().take(100).collect()));
+            }
+        }
+    }
+    found
+}
+
+pub fn kill_other_rejoiners() -> usize {
+    let others = find_other_rejoiners();
+    if others.is_empty() {
+        return 0;
+    }
+    let pids: Vec<String> = others.iter().map(|(p, _)| p.to_string()).collect();
+    sh(&format!("kill {} 2>/dev/null; sleep 1; kill -9 {} 2>/dev/null", pids.join(" "), pids.join(" ")), is_root(), 12);
+    others.len()
 }
 
 pub fn foreground_text() -> String {
@@ -468,6 +518,17 @@ pub fn parse_link(link: &str) -> Option<(String, String)> {
     }
     if let Some(idx) = lo.find("roblox.com/") {
         let tail = &s[idx + "roblox.com/".len()..];
+        // Support Roblox share links (e.g. https://www.roblox.com/share?code=XXX&type=Server)
+        // Clones often only register roblox:// scheme, not https:// App Links!
+        if tail.to_ascii_lowercase().starts_with("share?") {
+            if let Some(code) = extract_token_after(s, "code=") {
+                let typ = extract_token_after(s, "type=").unwrap_or_else(|| "Server".into());
+                return Some((
+                    format!("roblox://navigation/share_links?code={}&type={}", code, typ),
+                    String::new(),
+                ));
+            }
+        }
         if let Some(gidx) = tail.to_ascii_lowercase().find("games/") {
             let after = &tail[gidx + 6..];
             let pid: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
@@ -537,13 +598,17 @@ pub fn open_game(pkg: &str, uri: &str, force_stop: bool) -> (bool, String) {
     let (rc, out) = sh(&start_cmd, is_root(), 30);
     let lo = out.to_ascii_lowercase();
     if rc != 0 || lo.contains("error") || lo.contains("exception") || lo.contains("unable to resolve") {
+        // Check if package is actually installed before retrying
+        if !pkg_installed(pkg) {
+            return (false, format!("MISSING_PKG: ไม่พบแอป {} ในเครื่อง (อาจถูกลบหรือปิดใช้งาน)", pkg));
+        }
         let monkey = format!(
             "monkey -p {} -c android.intent.category.LAUNCHER 1",
             sh_quote(pkg)
         );
         let (rc2, out2) = sh(&monkey, is_root(), 30);
         if rc2 != 0 {
-            let msg = scrub(&format!("{}{}", out, out2));
+            let msg = scrub(&format!("{} | {}", out.trim(), out2.trim()));
             return (false, msg.chars().take(180).collect());
         }
         return (true, "เปิดแอปแล้วแต่ลิงก์เกมไม่ทำงาน (ใช้ launcher แทน)".into());
@@ -666,6 +731,10 @@ pub fn drop_ram(cfg: &ConfigData) -> (bool, Option<u64>, Option<u64>, String) {
         }
     }
     let level = cfg.ram.drop_level.clamp(1, 3);
+    if drop_ok == Some(false) && !cfg.ram.kill_cached && !cfg.ram.kill_others {
+        // Cloud phone containers lock /proc/sys/vm/drop_caches read-only; skip cleanly without error spam.
+        return (true, before, before, "skipped (cloud phone drop_caches read-only)".into());
+    }
     if drop_ok == Some(true) {
         let ok = fs::write("/proc/sys/vm/drop_caches", format!("{}\n", level)).is_ok()
             || sh(&format!("echo {} > /proc/sys/vm/drop_caches", level), true, 15).0 == 0;

@@ -1,6 +1,6 @@
 [package]
 name = "garnt-rejoin"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2021"
 description = "Ultra-light native Rust Roblox auto-rejoin engine for Android / UG Phone / Termux with teleport-safe dungeon protection"
 license = "MIT"

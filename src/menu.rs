@@ -13,8 +13,9 @@ use crate::roblox_api::{
     store_cookies, RobloxClient,
 };
 use crate::sys_android::{
-    apply_perf, drop_ram, foreground_text, is_root, kill_all_roblox, launch_all_roblox, link_for,
-    mem_available_mb, parse_link, proc_alive, scan_packages, sys_load, valid_pkg_name, wake_lock,
+    apply_perf, drop_ram, find_other_rejoiners, foreground_text, is_root, kill_all_roblox,
+    kill_other_rejoiners, launch_all_roblox, link_for, mem_available_mb, parse_link, proc_alive,
+    scan_packages, sys_load, valid_pkg_name, wake_lock,
 };
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -121,6 +122,20 @@ pub fn refresh_packages(cfg: &mut ConfigData) -> Vec<String> {
 // ----------------------------------------------------------------- 1. Start Rejoin
 
 pub fn menu_start(cfg_arc: &Arc<Mutex<ConfigData>>, hook: &Hook, force_lite: bool) {
+    // ป้องกันการรันตัวรีจอยซ้อนกัน (เช่น rejoin.py เก่าค้างอยู่ → แย่งพอร์ต 8765 และเตะจอชนกัน!)
+    let others = find_other_rejoiners();
+    if !others.is_empty() {
+        println!("\x1b[1;31m⚠️ พบตัวรีจอยอื่นรันค้างอยู่ในเครื่อง ({} โปรเซส):\x1b[0m", others.len());
+        for (pid, cmd) in &others {
+            println!("  PID {}: {}", pid, cmd);
+        }
+        println!("\x1b[33mหากปล่อยรันซ้อนกัน ตัวเก่าจะแย่งพอร์ต heartbeat 8765 และสั่ง force-stop จอเกมชนกัน!\x1b[0m");
+        let ans = ask("ปิดตัวรีจอยเก่าที่ค้างอยู่ก่อนเริ่มเลยไหม? (Y/n):").to_ascii_lowercase();
+        if ans.is_empty() || ans == "y" || ans == "yes" {
+            let killed = kill_other_rejoiners();
+            println!("\x1b[32m✓ ปิดตัวรีจอยเก่าแล้ว {} โปรเซส\x1b[0m", killed);
+        }
+    }
     let (pkgs, default_uri) = {
         let mut c = cfg_arc.lock().unwrap();
         let pkgs = c.selected_packages();
@@ -1223,6 +1238,7 @@ pub fn print_help() {
     println!("GARNT TOOL REJOIN [RUST v{}]", VERSION);
     println!("Usage: garnt-rejoin [OPTIONS]");
     println!("  --start, --autostart   เริ่มรีจอยทันทีโดยไม่เข้าเมนู");
+    println!("  --kill-old             ปิดตัวรีจอยเก่า (rejoin.py / garnt-rejoin) ที่ค้างอยู่ก่อนเริ่ม");
     println!("  --lite                 เปิดโหมดหน้าจอประหยัดสุดขีด (Lite UI)");
     println!("  --watchdog, watch      รันโหมด Watchdog (รีสตาร์ทเองถ้าถูก Android ฆ่า)");
     println!("  --doctor               ตรวจความพร้อมของระบบแล้วจบ");
