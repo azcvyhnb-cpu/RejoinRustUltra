@@ -1,0 +1,71 @@
+name: Build & Release Android ARM64 / Linux Binaries
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-musl:
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-unknown-linux-musl
+            artifact: garnt-rejoin-aarch64
+            linker: aarch64-linux-gnu-gcc
+            apt_pkg: gcc-aarch64-linux-gnu
+          - target: x86_64-unknown-linux-musl
+            artifact: garnt-rejoin-x86_64
+            linker: x86_64-linux-gnu-gcc
+            apt_pkg: musl-tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.apt_pkg }} musl-tools
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build static release binary
+        env:
+          CC_aarch64_unknown_linux_musl: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/garnt-rejoin ${{ matrix.artifact }}
+          chmod +x ${{ matrix.artifact }}
+          file ${{ matrix.artifact }}
+          ls -lh ${{ matrix.artifact }}
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}
+
+  release:
+    needs: build-musl
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/garnt-rejoin-aarch64
+            dist/garnt-rejoin-x86_64
+            Heartbeat.lua
+            setup.sh

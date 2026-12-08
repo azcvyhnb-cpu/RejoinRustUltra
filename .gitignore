@@ -1,0 +1,7 @@
+/target
+Cargo.lock
+*.bak
+*.log
+config.json
+cookie.txt
+.DS_Store
