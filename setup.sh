@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# GARNT TOOL REJOIN (Rust ARM64) — 1-line Termux / UG Phone Installer
-# ใช้งาน: curl -fsSL https://raw.githubusercontent.com/<OWNER>/<REPO>/main/setup.sh | bash
-REPO="${GARNT_REPO:-}"
+# RejoinRustUltra (GARNT TOOL REJOIN — Rust ARM64) — 1-line Termux / UG Phone Installer
+# ใช้งาน: curl -fsSL https://raw.githubusercontent.com/azcvyhnb-cpu/RejoinRustUltra/main/setup.sh | bash
+REPO="${GARNT_REPO:-azcvyhnb-cpu/RejoinRustUltra}"
 BIN_NAME="garnt-rejoin"
 INSTALL_DIR="$HOME"
 BIN_PATH="$INSTALL_DIR/$BIN_NAME"

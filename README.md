@@ -1,6 +1,19 @@
-# GARNT TOOL REJOIN — Rust ARM64 Edition (`v3.0.0`)
+# RejoinRustUltra — GARNT TOOL REJOIN Rust ARM64 Edition (`v3.0.0`)
 
 เครื่องมือรีจอย Roblox อัตโนมัติแบบ **Native Rust ARM64** สำหรับ Android / UG Phone / Termux — ออกแบบมาเฉพาะสำหรับ **เปิดหลายจอลงตี้ในแมพแนว ล็อบบี้ ↔ เข้าด่าน (เปลี่ยนแมพ/เซิร์ฟเวอร์ทุก 10–20 นาทีทั้งคืน)** โดยไม่เตะจอปกติออกกลางด่าน
+
+## ติดตั้งในคำสั่งเดียว (UG Phone / Termux)
+```bash
+curl -fsSL https://raw.githubusercontent.com/azcvyhnb-cpu/RejoinRustUltra/main/setup.sh | bash
+```
+จากนั้นรัน (โหมดรูท / UG Phone):
+```bash
+su -c "export TERM=xterm-256color && ~/garnt-rejoin"
+```
+หรือโหมดเริ่มทันที + หน้าจอประหยัด CPU สุดขีด (`Lite UI` สำหรับเปิดค้างทั้งคืน):
+```bash
+su -c "export TERM=xterm-256color && ~/garnt-rejoin --start --lite"
+```
 
 ## จุดเด่นของเวอร์ชัน Rust (`v3.0.0`)
 - **เบาและเสถียรสุดขีด:** ไบนารีไฟล์เดียว ไม่ต้องลง Python / pip / OpenSSL / Java กิน RAM เพียง **~5–10 MB** และ CPU แทบเป็น **0%** ลดโอกาสโดน Android LMK ฆ่าจอเกมตอนเปิดหลายจอพร้อมกัน
