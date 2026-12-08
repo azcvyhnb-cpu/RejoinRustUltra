@@ -1,4 +1,4 @@
-name: Build & Release Android ARM64 / Linux Binaries
+name: Build & Release Android ARM64 / x86_64 Binaries
 
 on:
   push:
@@ -10,14 +10,20 @@ permissions:
   contents: write
 
 jobs:
-  build-musl:
+  build-android:
     strategy:
       matrix:
         include:
-          - target: aarch64-unknown-linux-musl
+          - target: aarch64-linux-android
+            ndk_clang: aarch64-linux-android24-clang
             artifact: garnt-rejoin-aarch64
-          - target: x86_64-unknown-linux-musl
+            env_key: AARCH64_LINUX_ANDROID
+            cc_key: aarch64_linux_android
+          - target: x86_64-linux-android
+            ndk_clang: x86_64-linux-android24-clang
             artifact: garnt-rejoin-x86_64
+            env_key: X86_64_LINUX_ANDROID
+            cc_key: x86_64_linux_android
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,32 +31,64 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Setup Zig & cargo-zigbuild
-        uses: mlugg/setup-zig@v2
-        with:
-          version: 0.14.0
-      - name: Install cargo-zigbuild
-        uses: taiki-e/install-action@cargo-zigbuild
       - name: Run unit tests (host)
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+        if: matrix.target == 'aarch64-linux-android'
         run: cargo test
-      - name: Build 100% static musl release binary
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
+      - name: Build native Android Bionic binary (NDK API 24 — native netd DNS)
         run: |
-          cargo zigbuild --release --target ${{ matrix.target }}
-          cp target/${{ matrix.target }}/release/garnt-rejoin ${{ matrix.artifact }}
-          chmod +x ${{ matrix.artifact }}
-          file ${{ matrix.artifact }}
-          ls -lh ${{ matrix.artifact }}
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          echo "Using NDK toolchain: $TOOLCHAIN"
+          export "CARGO_TARGET_${{ matrix.env_key }}_LINKER=$TOOLCHAIN/${{ matrix.ndk_clang }}"
+          export "CC_${{ matrix.cc_key }}=$TOOLCHAIN/${{ matrix.ndk_clang }}"
+          export "AR_${{ matrix.cc_key }}=$TOOLCHAIN/llvm-ar"
+          cargo build --release --target ${{ matrix.target }}
+          cp "target/${{ matrix.target }}/release/garnt-rejoin" "${{ matrix.artifact }}"
+          "$TOOLCHAIN/llvm-strip" "${{ matrix.artifact }}" || true
+          chmod +x "${{ matrix.artifact }}"
+          file "${{ matrix.artifact }}"
+          readelf -d "${{ matrix.artifact }}" | grep -E "NEEDED|RPATH|RUNPATH" || true
+          ls -lh "${{ matrix.artifact }}"
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.artifact }}
 
+  build-linux-musl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Setup Zig & cargo-zigbuild
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@cargo-zigbuild
+      - name: Build static Linux x86_64 binary
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo zigbuild --release --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/garnt-rejoin garnt-rejoin-x86_64-linux
+          chmod +x garnt-rejoin-x86_64-linux
+          file garnt-rejoin-x86_64-linux
+          ls -lh garnt-rejoin-x86_64-linux
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: garnt-rejoin-x86_64-linux
+          path: garnt-rejoin-x86_64-linux
+
   release:
-    needs: build-musl
+    needs: [ build-android, build-linux-musl ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -65,5 +103,6 @@ jobs:
           files: |
             dist/garnt-rejoin-aarch64
             dist/garnt-rejoin-x86_64
+            dist/garnt-rejoin-x86_64-linux
             Heartbeat.lua
             setup.sh

@@ -14,9 +14,19 @@ if command -v termux-setup-storage >/dev/null 2>&1; then
 fi
 
 ARCH="$(uname -m)"
+IS_ANDROID=0
+if [ -d /system/bin ] || [ "$(uname -o 2>/dev/null || true)" = "Android" ]; then
+    IS_ANDROID=1
+fi
 case "$ARCH" in
     aarch64|arm64) ASSET="garnt-rejoin-aarch64" ;;
-    x86_64|amd64)  ASSET="garnt-rejoin-x86_64" ;;
+    x86_64|amd64)
+        if [ "$IS_ANDROID" = "1" ]; then
+            ASSET="garnt-rejoin-x86_64"
+        else
+            ASSET="garnt-rejoin-x86_64-linux"
+        fi
+        ;;
     *)
         echo "ไม่รองรับสถาปัตยกรรม $ARCH สำหรับไบนารีสำเร็จรูป จะลองคอมไพล์จากซอร์สแทน"
         ASSET=""
